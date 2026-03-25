@@ -10,9 +10,12 @@ PROCESSED_DIR = DATA_DIR / "processed"
 RAW_DATA_PATH = RAW_DIR / "stackoverflow_combined.csv"
 PYTHON_DEBUG_POSTS_PATH = INTERIM_DIR / "python_debug_posts.csv"
 LABELED_DATA_PATH = PROCESSED_DIR / "labeled_fix_patterns.csv"
+RANKING_MODEL_PATH = PROCESSED_DIR / "ranking_model.pkl"
+CALIBRATION_MODEL_PATH = PROCESSED_DIR / "calibration_model.pkl"
 
 MIN_YEAR = 2020
 TOP_K = 5
+ABSTENTION_THRESHOLD = 0.3
 
 DEBUG_KEYWORDS = [
     "error",
