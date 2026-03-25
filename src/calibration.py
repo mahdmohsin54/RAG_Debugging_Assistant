@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 import pickle
-from scipy.optimize import minimize
+from scipy.optimize import minimize_scalar
 from sklearn.linear_model import LogisticRegression
 
 from config import CALIBRATION_MODEL_PATH, ABSTENTION_THRESHOLD
@@ -17,32 +17,31 @@ class TemperatureScaling:
     def __init__(self):
         self.temperature = 1.0
 
-    def _nll_loss(self, T, logits, labels):
-        """Negative log-likelihood loss for temperature scaling."""
-        T = T[0]
-        scaled = logits / T
-        # Numerically stable softmax for binary case
-        log_probs = scaled - np.log(np.exp(scaled) + np.exp(0))
-        log_probs_neg = -np.log(np.exp(scaled) + np.exp(0))
-        loss = -np.mean(labels * log_probs + (1 - labels) * log_probs_neg)
-        return loss
-
     def fit(self, logits: np.ndarray, labels: np.ndarray):
-        """Learn optimal temperature T on a validation set."""
-        result = minimize(
-            self._nll_loss,
-            x0=[1.0],
-            args=(logits, labels),
-            method="Nelder-Mead",
-            bounds=[(0.01, 10.0)],
-        )
-        self.temperature = result.x[0]
+        """Learn optimal temperature T on a validation set via NLL minimization."""
+        def nll(T):
+            scaled = logits / T
+            # Numerically stable sigmoid
+            p = np.where(
+                scaled >= 0,
+                1.0 / (1.0 + np.exp(-scaled)),
+                np.exp(scaled) / (1.0 + np.exp(scaled)),
+            )
+            p = np.clip(p, 1e-10, 1 - 1e-10)
+            return -np.mean(labels * np.log(p) + (1 - labels) * np.log(1 - p))
+
+        result = minimize_scalar(nll, bounds=(0.05, 10.0), method="bounded")
+        self.temperature = result.x
 
     def calibrate(self, scores: np.ndarray) -> np.ndarray:
         """Apply temperature scaling to raw scores."""
-        scaled = scores / self.temperature
-        calibrated = 1.0 / (1.0 + np.exp(-scaled))
-        return calibrated
+        logits = np.log(np.clip(scores, 1e-10, 1 - 1e-10) / (1 - np.clip(scores, 1e-10, 1 - 1e-10)))
+        scaled = logits / self.temperature
+        return np.where(
+            scaled >= 0,
+            1.0 / (1.0 + np.exp(-scaled)),
+            np.exp(scaled) / (1.0 + np.exp(scaled)),
+        )
 
 
 class PlattScaling:
@@ -50,7 +49,6 @@ class PlattScaling:
 
     Learns parameters A and B: P(y|f) = sigmoid(A*f + B).
     Maps raw scores to well-calibrated probabilities.
-    More expressive than temperature scaling (shift + scale).
     """
 
     def __init__(self):
@@ -83,7 +81,7 @@ class CalibratedAbstainer:
     def fit(self, scores: np.ndarray, labels: np.ndarray):
         """Fit the calibrator on validation data."""
         if self.method == "temperature":
-            logits = np.log(scores / (1 - scores + 1e-10))
+            logits = np.log(np.clip(scores, 1e-10, 1 - 1e-10) / (1 - np.clip(scores, 1e-10, 1 - 1e-10)))
             self.calibrator.fit(logits, labels)
         else:
             self.calibrator.fit(scores, labels)
@@ -98,12 +96,7 @@ class CalibratedAbstainer:
             - bool: True if the system should abstain
         """
         scores = ranked_candidates["relevance_score"].values
-
-        if self.method == "temperature":
-            logits = np.log(scores / (1 - scores + 1e-10))
-            calibrated = self.calibrator.calibrate(logits)
-        else:
-            calibrated = self.calibrator.calibrate(scores)
+        calibrated = self.calibrator.calibrate(scores)
 
         result = ranked_candidates.copy()
         result["calibrated_confidence"] = calibrated
@@ -119,14 +112,11 @@ class CalibratedAbstainer:
 
     def save(self, path=CALIBRATION_MODEL_PATH):
         with open(path, "wb") as f:
-            pickle.dump(
-                {
-                    "method": self.method,
-                    "threshold": self.threshold,
-                    "calibrator": self.calibrator,
-                },
-                f,
-            )
+            pickle.dump({
+                "method": self.method,
+                "threshold": self.threshold,
+                "calibrator": self.calibrator,
+            }, f)
 
     def load(self, path=CALIBRATION_MODEL_PATH):
         with open(path, "rb") as f:
@@ -136,13 +126,52 @@ class CalibratedAbstainer:
         self.calibrator = data["calibrator"]
 
 
-def train_calibrator(
-    ranker, candidate_tables: list[pd.DataFrame], true_labels: list[str],
-    method: str = "platt", threshold: float = ABSTENTION_THRESHOLD,
-) -> CalibratedAbstainer:
-    """Train a calibrator from ranked candidate tables."""
-    from ranking import extract_features
+def select_threshold(
+    scores: np.ndarray,
+    labels: np.ndarray,
+    target_accuracy: float = 0.80,
+) -> float:
+    """Select abstention threshold that achieves target accuracy with max coverage.
 
+    Sweeps thresholds and picks the one achieving target accuracy on val set
+    with the highest coverage (lowest abstention rate).
+    """
+    best_threshold = 0.5
+    best_coverage = 0.0
+
+    for threshold in np.arange(0.05, 0.95, 0.01):
+        mask = scores >= threshold
+        if mask.sum() == 0:
+            continue
+        acc = labels[mask].mean()
+        coverage = mask.mean()
+        if acc >= target_accuracy and coverage > best_coverage:
+            best_threshold = threshold
+            best_coverage = coverage
+
+    # If no threshold achieves target accuracy, use the one with best accuracy
+    if best_coverage == 0:
+        best_acc = 0
+        for threshold in np.arange(0.05, 0.95, 0.01):
+            mask = scores >= threshold
+            if mask.sum() == 0:
+                continue
+            acc = labels[mask].mean()
+            if acc > best_acc:
+                best_acc = acc
+                best_threshold = threshold
+
+    return best_threshold
+
+
+def train_calibrator(
+    ranker,
+    candidate_tables: list[pd.DataFrame],
+    true_labels: list[str],
+    method: str = "platt",
+    threshold: float = None,
+) -> CalibratedAbstainer:
+    """Train a calibrator from ranked candidate tables (should use val data)."""
     all_scores = []
     all_labels = []
 
@@ -156,6 +185,11 @@ def train_calibrator(
     all_scores = np.concatenate(all_scores)
     all_labels = np.concatenate(all_labels)
 
+    # Determine threshold adaptively if not specified
+    if threshold is None:
+        threshold = select_threshold(all_scores, all_labels, target_accuracy=0.70)
+        print(f"  Adaptive threshold selected: {threshold:.2f}")
+
     calibrator = CalibratedAbstainer(method=method, threshold=threshold)
     calibrator.fit(all_scores, all_labels)
     calibrator.save()
@@ -163,35 +197,39 @@ def train_calibrator(
 
 
 if __name__ == "__main__":
-    from retrieval import load_labeled_corpus, build_bm25_index
+    from retrieval import load_labeled_corpus, build_bm25_index, TfidfRetriever
     from retrieval import retrieve, aggregate_fix_patterns, build_candidate_table
-    from ranking import PointwiseRanker, generate_synthetic_training_data
+    from retrieval import get_corpus_pattern_counts
+    from ranking import PointwiseRanker, generate_training_data, split_corpus
 
     print("Loading corpus and building index...")
     df, tokenized_corpus = load_labeled_corpus()
     bm25 = build_bm25_index(tokenized_corpus)
+    tfidf = TfidfRetriever()
+    tfidf.fit(df["combined_text"])
 
-    print("Generating training data...")
-    candidate_tables, true_labels = generate_synthetic_training_data(df, bm25)
+    _, val_df, _ = split_corpus(df)
+
+    print("Generating validation data...")
+    val_tables, val_labels = generate_training_data(val_df, df, bm25, tfidf=tfidf)
 
     print("Loading ranker...")
     ranker = PointwiseRanker()
     ranker.load()
 
-    print("Training Platt scaling calibrator...")
-    calibrator = train_calibrator(ranker, candidate_tables, true_labels)
-    print(f"Calibrator saved to {CALIBRATION_MODEL_PATH}")
+    print("Training calibrator on validation data...")
+    calibrator = train_calibrator(ranker, val_tables, val_labels)
 
     # Demo
     query = "ModuleNotFoundError: No module named torch"
-    results = retrieve(query, bm25, df)
+    results = retrieve(query, bm25, df, tfidf=tfidf)
     aggregated = aggregate_fix_patterns(results)
-    candidate_table = build_candidate_table(query, aggregated)
-
+    corpus_counts = get_corpus_pattern_counts(df)
+    candidate_table = build_candidate_table(query, aggregated, corpus_counts, len(df))
     ranked = ranker.rank_candidates(candidate_table)
     calibrated, should_abstain = calibrator.calibrate_and_decide(ranked)
 
     print(f"\nQuery: '{query}'")
     print(f"Abstain: {should_abstain}")
     print("\nCalibrated ranked candidates:")
-    print(calibrated.to_string(index=False))
+    print(calibrated[["rank", "fix_pattern", "relevance_score", "calibrated_confidence"]].to_string(index=False))

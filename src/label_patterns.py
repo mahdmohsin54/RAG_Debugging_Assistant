@@ -4,165 +4,125 @@ import pandas as pd
 from config import PYTHON_DEBUG_POSTS_PATH, LABELED_DATA_PATH
 
 
-PATTERN_RULES = {
-    "import_module_issue": [
+# Ordered from most specific to most general to reduce mislabeling.
+PATTERN_RULES = [
+    ("import_module_issue", [
         r"\bmodulenotfounderror\b",
         r"\bimporterror\b",
         r"\bno module named\b",
-        r"\bcannot import\b",
+        r"\bcannot import name\b",
         r"\bcircular import\b",
-        r"\bmodule not found\b",
-        r"\bpackage not found\b",
-    ],
+        r"\bmodule.+not found\b",
+        r"\bpackage.+not found\b",
+    ]),
 
-    "none_undefined_access": [
-        r"\bnonetype\b",
-        r"\bnone\b",
-        r"\bundefined\b",
-        r"\bhas no attribute\b",
-        r"\bobject has no attribute\b",
-        r"\b'nonetype'\b",
-        r"\bnull\b",
-    ],
+    ("test_fixture_mismatch", [
+        r"\bpytest.+fixture\b",
+        r"\bfixture.+not found\b",
+        r"\bmock\.patch\b",
+        r"\bunittest\.mock\b",
+        r"\btest.+failed.+assert\b",
+        r"\bparametrize\b",
+    ]),
 
-    "type_mismatch": [
-        r"\btypeerror\b",
-        r"\battributeerror\b",
-        r"\bvalueerror\b",
-        r"\bwrong type\b",
-        r"\bunsupported operand\b",
-        r"\bshape mismatch\b",
-        r"\bdtype\b",
-        r"\btype hint\b",
-        r"\bmypy\b",
-        r"\bpyright\b",
-        r"\bsignature\b",
-        r"\bvalidator\b",
-        r"\bschema\b",
-        r"\bcannot convert\b",
-        r"\bnot a valid instance\b",
-        r"\bexpected type\b",
-        r"\bfloat\b",
-        r"\bellipsis\b",
-        r"\bunpacking\b",
-    ],
-
-    "index_key_error": [
-        r"\bindexerror\b",
-        r"\bkeyerror\b",
-        r"\bout of bounds\b",
-        r"\bindex out of range\b",
-        r"\bcolumn not found\b",
-        r"\bmissing key\b",
-        r"\bkey not found\b",
-        r"\blist index\b",
-    ],
-
-    "async_misuse": [
-        r"\basync\b",
-        r"\bawait\b",
-        r"\bcoroutine\b",
-        r"\bevent loop\b",
+    ("async_misuse", [
+        r"\bcoroutine.+never awaited\b",
+        r"\bevent loop.+(closed|running)\b",
         r"\btask was destroyed\b",
         r"\bnever awaited\b",
-        r"\basyncio\b",
-        r"\bnum_workers\b",
-        r"\bmultiprocessing\b",
-    ],
+        r"\basyncio\.\w+",
+        r"\bawait.+outside.+async\b",
+        r"\bruntimeerror.+event.?loop\b",
+        r"\bnum_workers.+multiprocessing\b",
+    ]),
 
-    "env_config_issue": [
+    ("build_module_mismatch", [
+        r"\bpybind11\b",
+        r"\bcython.+error\b",
+        r"\bpyinit_\w+",
+        r"\bmultiple definition.+link\b",
+        r"\btsconfig\b",
+        r"\besm.+cjs\b",
+        r"\bcjs.+esm\b",
+        r"\bmodule system.+conflict\b",
+    ]),
+
+    ("none_undefined_access", [
+        r"\b'?nonetype'?.+has no attribute\b",
+        r"\battributeerror.+nonetype\b",
+        r"\bobject has no attribute\b",
+        r"\bnone.+not (subscriptable|callable|iterable)\b",
+        r"\breturns?\s+none\b.*\b(attribute|method|call)\b",
+    ]),
+
+    ("index_key_error", [
+        r"\bindexerror\b",
+        r"\bkeyerror\b",
+        r"\blist index out of range\b",
+        r"\bout of bounds\b",
+        r"\bcolumn.+not (found|in)\b",
+        r"\bmissing key\b",
+        r"\bkey.+not found\b",
+    ]),
+
+    ("serialization_parsing_error", [
+        r"\bjson(decode|encoder)error\b",
+        r"\bjson\.loads?\b.*error\b",
+        r"\bserialization.+error\b",
+        r"\bdeserializ(e|ation).+fail\b",
+        r"\bunicode(decode|encode)error\b",
+        r"\bcharmap.+codec\b",
+        r"\bto_datetime.+error\b",
+        r"\bdate.+pars(e|ing).+fail\b",
+        r"\bxml.+pars(e|ing).+error\b",
+        r"\byaml.+(load|pars).+error\b",
+    ]),
+
+    ("dependency_version_conflict", [
+        r"\bversion.+(conflict|mismatch|incompatib)\b",
+        r"\bincompatib\w+.+version\b",
+        r"\bpip install.+(fail|error)\b",
+        r"\bconda.+(conflict|error)\b",
+        r"\brequirement.+not satisf\b",
+        r"\bshared library.+not found\b",
+        r"\bwas not built\b",
+        r"\bdocker.+(build|error|fail)\b",
+    ]),
+
+    ("type_mismatch", [
+        r"\btypeerror\b",
+        r"\bunsupported operand\b",
+        r"\bshape mismatch\b",
+        r"\bcannot convert.+to\b",
+        r"\bexpected.+type.+got\b",
+        r"\bnot a valid instance\b",
+        r"\bdtype.+(mismatch|error|incompatib)\b",
+        r"\battributeerror(?!.+nonetype)\b",
+        r"\bvalueerror\b",
+    ]),
+
+    ("env_config_issue", [
         r"\bpermission denied\b",
         r"\bpermissionerror\b",
-        r"\bpath\b",
-        r"\bdirectory\b",
-        r"\bworking directory\b",
-        r"\benvironment variable\b",
-        r"\bconfig\b",
-        r"\bfile not found\b",
         r"\bfilenotfounderror\b",
-        r"\bno such file\b",
+        r"\bno such file or directory\b",
         r"\baccess denied\b",
-        r"\btimeout\b",
-        r"\bproxy\b",
-        r"\bsmtp\b",
-        r"\bsocket\b",
-        r"\bserver\b",
-        r"\bapi key\b",
-        r"\bsecret pair\b",
-        r"\bcredential\b",
-        r"\b404\b",
-        r"\bnot loaded\b",
-        r"\bflask-login\b",
-        r"\btwilio\b",
-        r"\bchromedriver\b",
-        r"\bjupyter\b",
-        r"\bxlsx\b",
-    ],
-
-    "dependency_version_conflict": [
-        r"\bversion conflict\b",
-        r"\bdependency\b",
-        r"\brequirement\b",
-        r"\bpip\b",
-        r"\bconda\b",
-        r"\bincompatible\b",
-        r"\binstall\b",
-        r"\binstallation\b",
-        r"\bshared library\b",
-        r"\bwas not built\b",
-        r"\bnpm\b",
-        r"\bdocker\b",
-        r"\bkafka\b",
-        r"\breticulate\b",
-        r"\bmason\b",
-        r"\bpycaret\b",
-        r"\bdask\b",
-        r"\bpyright lsp\b",
-    ],
-
-    "serialization_parsing_error": [
-        r"\bjson\b",
-        r"\bserialization\b",
-        r"\bdeserialize\b",
-        r"\bdecode\b",
-        r"\bencoding\b",
-        r"\bparse\b",
-        r"\bto_datetime\b",
-        r"\bdate failed\b",
-        r"\bparsing\b",
-        r"\bformat\b",
-        r"\bregex\b",
-    ],
-
-    "test_fixture_mismatch": [
-        r"\bpytest\b",
-        r"\bfixture\b",
-        r"\bmock\b",
-        r"\bunittest\b",
-        r"\btest failed\b",
-        r"\bunit test\b",
-    ],
-
-    "build_module_mismatch": [
-        r"\besm\b",
-        r"\bcjs\b",
-        r"\bmodule system\b",
-        r"\bbuild\b",
-        r"\bcompiler\b",
-        r"\btsconfig\b",
-        r"\bpybind11\b",
-        r"\bmultiple definition\b",
-        r"\bpyinit\b",
-        r"\bcython\b",
-        r"\bcfunc\b",
-    ],
-}
+        r"\benvironment variable.+(not set|missing)\b",
+        r"\bapi key.+(invalid|missing|not)\b",
+        r"\bcredential.+(error|invalid|missing)\b",
+        r"\bconnection (refused|reset|timeout)\b",
+        r"\bsocket.+(error|timeout)\b",
+        r"\bsmtp.+error\b",
+        r"\bproxy.+error\b",
+        r"\b(404|403|401|500).+(error|status)\b",
+    ]),
+]
 
 
 def assign_fix_pattern(text: str) -> str:
     text = str(text).lower()
 
-    for label, patterns in PATTERN_RULES.items():
+    for label, patterns in PATTERN_RULES:
         for pattern in patterns:
             if re.search(pattern, text):
                 return label

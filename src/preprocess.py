@@ -2,9 +2,9 @@ import re
 import pandas as pd
 
 from config import (
-    RAW_DATA_PATH, 
-    PYTHON_DEBUG_POSTS_PATH, 
-    DEBUG_KEYWORDS, 
+    RAW_DATA_PATH,
+    PYTHON_DEBUG_POSTS_PATH,
+    DEBUG_KEYWORDS,
     EXCLUDE_TITLE_PREFIXES,
     MIN_YEAR,
 )
@@ -27,6 +27,14 @@ KEEP_COLUMNS = [
     "difficulty_score",
     "has_code",
 ]
+
+
+def strip_html(text: str) -> str:
+    """Remove HTML tags and decode common entities."""
+    text = re.sub(r"<[^>]+>", " ", str(text))
+    text = text.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+    text = text.replace("&quot;", '"').replace("&#39;", "'")
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def build_keyword_pattern(keywords: list[str]) -> str:
@@ -63,6 +71,9 @@ def preprocess_data() -> pd.DataFrame:
     # Filter by year
     df = df[df["creation_year"] >= MIN_YEAR]
     print(f"After year filter ({MIN_YEAR}+): {df.shape}")
+
+    # Strip HTML from body
+    df["body"] = df["body"].fillna("").apply(strip_html)
 
     # Filter to debugging/error-related posts
     debug_pattern = build_keyword_pattern(DEBUG_KEYWORDS)
